@@ -1,5 +1,6 @@
 import numpy as np
 from scipy.linalg import lstsq
+from scipy.signal import correlate
 from scipy.special import erfinv
 from numba import jit
 
@@ -13,7 +14,7 @@ from numba import jit
 ########################
 
 
-@jit(nopython=True)
+@jit(nopython=True, cache=True)
 def random_set(tot, npar, seed):
     """ Generate a random data subset for LTS. """
     randlist = []
@@ -36,7 +37,7 @@ def random_set(tot, npar, seed):
     return randset, np.int64(seed)
 
 
-@jit(nopython=True)
+@jit(nopython=True, cache=True)
 def check_array(candidate_size, best_coeff, best_obj, z, obj):
     """ Keep best coefficients for final C-step iteration.
     Don't keep duplicates.
@@ -55,7 +56,7 @@ def check_array(candidate_size, best_coeff, best_obj, z, obj):
     return bcoeff, bobj
 
 
-@jit(nopython=True)
+@jit(nopython=True, cache=True)
 def fast_LTS(nits, tau, time_delay_mad, xij_standardized, xij_mad, dimension_number, candidate_size, n_samples, co_array_num, slowness_coeffs, csteps, h, csteps2, random_set, _insertion):
     """ Run the FAST_LTS algorithm to determine an initial optimal slowness vector.
     """
@@ -871,14 +872,17 @@ class LsBeam:
                 # fallback to the current maximum t value when indexing fails
                 self.t[jj] = np.nanmax(self.t, axis=0)
 
-            # Numba doesn't accept mode='full' in np.correlate currently
-            # Cross correlate the wave forms. Get the differential times.
+            # Cross correlate the wave forms (FFT-based). Get the differential times.
             # Pre-allocate the cross-correlation matrix
             self.cij = np.empty((data.winlensamp * 2 - 1, self.co_array_num))
+            win = data.data[t0_ind:tf_ind, :]
+            # MATLAB's xcorr w/ 'coeff' normalization:
+            # unit auto-correlations.
+            energy = np.sum(win * win, axis=0)
             for k in range(self.co_array_num):
-                # MATLAB's xcorr w/ 'coeff' normalization:
-                # unit auto-correlations.
-                self.cij[:, k] = (np.correlate(data.data[t0_ind:tf_ind, self.idx_pair[k][0]], data.data[t0_ind:tf_ind, self.idx_pair[k][1]], mode='full') / np.sqrt(np.sum(data.data[t0_ind:tf_ind, self.idx_pair[k][0]] * data.data[t0_ind:tf_ind, self.idx_pair[k][0]]) * np.sum(data.data[t0_ind:tf_ind, self.idx_pair[k][1]] * data.data[t0_ind:tf_ind, self.idx_pair[k][1]]))) # noqa
+                i0, i1 = self.idx_pair[k]
+                self.cij[:, k] = (correlate(win[:, i0], win[:, i1], mode='full', method='fft')
+                                  / np.sqrt(energy[i0] * energy[i1]))
             # Find the median of the cross-correlation maxima
             self.mdccm[jj] = np.nanmedian(self.cij.max(axis=0))
             # Form the time delay vector and save it

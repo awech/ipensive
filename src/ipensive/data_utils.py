@@ -248,11 +248,20 @@ def get_pressures(st, t, array_params, skip_chans=[]):
     good_st = Stream([tr for tr in st if tr.id not in skip_chans])
     keep_st = good_st if len(good_st) > 0 else st  # pragma: no cover
 
+    # Trace.slice deep-copies stats on every call, including the attached
+    # Inventory (stats.inventory), which is very expensive. Peak amplitude
+    # needs neither, so slice light copies without them.
+    light_st = []
+    for tr in keep_st:
+        light = tr.copy()
+        light.stats.processing = []
+        light.stats.pop("inventory", None)
+        light_st.append(light)
     pressure = []
     for ti in t:
         t1 = utc(dates.num2date(ti)) - array_params["WINDOW_LENGTH"] / 2
         t2 = t1 + array_params["WINDOW_LENGTH"]
-        peak_amps = [np.max(np.abs(tr.slice(t1, t2).data)) for tr in keep_st]
+        peak_amps = [np.max(np.abs(tr.slice(t1, t2).data)) for tr in light_st]
         pressure.append(np.median(peak_amps))
     pressure = np.array(pressure)
     return pressure
