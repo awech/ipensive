@@ -367,6 +367,27 @@ def web_folders(t2, config, params):
     return
 
 
+def _round_times(matplotlib_dates):
+    """
+    Convert matplotlib date floats to a naive DatetimeIndex rounded to the nearest second.
+
+    Window centers sit a few microseconds off a whole second, so strftime alone truncates
+    and gives times 1 s early.
+    """
+    return pd.to_datetime(dates.num2date(np.asarray(matplotlib_dates))).tz_localize(None).round("s")
+
+
+def prepare_plot_df(df):
+    """
+    Return a copy of the results dataframe in the form the plotting code expects:
+    Time as (second-rounded) datetimes and Azimuth wrapped to 0-360.
+    """
+    out = df.copy()
+    out["Time"] = _round_times(out["Time"])
+    out.loc[out["Azimuth"] < 0, "Azimuth"] += 360
+    return out
+
+
 def write_data_files(t2, st, df, config):
     """Write data files for the given time, stream, and dataframe.
 
@@ -377,7 +398,10 @@ def write_data_files(t2, st, df, config):
         config (dict): Configuration dictionary.
     """
 
-    df["Time"] = [dates.num2date(ti).strftime('%Y-%m-%d %H:%M:%S') for ti in df.Time]
+    # Work on a copy: the caller's dataframe is used for plotting afterwards
+    # (see prepare_plot_df) and must not be changed by the writers.
+    df = df.copy()
+    df["Time"] = _round_times(df["Time"]).strftime("%Y-%m-%d %H:%M:%S")
     if "OUT_VALVE_DIR" in config and config["OUT_VALVE_DIR"]:
         try:
             sta_name = st[0].stats.station
@@ -396,7 +420,7 @@ def write_data_files(t2, st, df, config):
             my_log.error(traceback.format_exc())
     if "OUT_ASCII_DIR" in config and config["OUT_ASCII_DIR"]:
         try:
-            write_ascii_file(t2, df, config)
+            write_ascii_file(t2, df.copy(), config)
         except Exception:  # pragma: no cover
             import traceback
             my_log.error("Something went wrong writing the ASCII data file:")

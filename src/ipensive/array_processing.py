@@ -189,13 +189,14 @@ def process_array(config, array_name, T0, return_figure=False):
     # Generate plots
     if not config["plot"]:
         return None
+    plot_df = utils.prepare_plot_df(results_df)
 
     if not return_figure:
         utils.web_folders(t2, config, array_params)    
         for plotsize in ["big", "thumbnail"]:
-            fig = plot_results(t2, st, results_df, lts_dict, skip_chans, array_params, plotsize)
+            fig = plot_results(t2, st, plot_df, lts_dict, skip_chans, array_params, plotsize)
             save_figure(fig, config, array_params, t2, plotsize)
     else:
-        fig = plot_results(t2, st, results_df, lts_dict, skip_chans, array_params, "big")
+        fig = plot_results(t2, st, plot_df, lts_dict, skip_chans, array_params, "big")
 
     return fig

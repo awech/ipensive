@@ -562,6 +562,48 @@ def test_backfill_serial_and_parallel_skip_complete_windows(tmp_path, monkeypatc
     assert len(calls) == 2
 
 
+def test_write_data_files_does_not_modify_input(tmp_path):
+    from obspy import UTCDateTime as utc
+    t2 = utc(T0)
+    config = _db_config(tmp_path)  # no OUT_ASCII_DIR: nothing else may rely on side effects
+    df = _synthetic_results(t2)
+    before = df.copy()
+    utils.write_data_files(t2, None, df, config)
+    import pandas as pd
+    pd.testing.assert_frame_equal(df, before)
+
+
+def test_prepare_plot_df():
+    import pandas as pd
+    from obspy import UTCDateTime as utc
+    df = _synthetic_results(utc(T0))
+    out = utils.prepare_plot_df(df)
+    assert pd.api.types.is_datetime64_any_dtype(out["Time"])
+    assert (out["Time"].dt.microsecond == 0).all()
+    assert out["Time"].iloc[0] == pd.Timestamp("2025-08-19 20:20:15")
+    assert out["Azimuth"].between(0, 360).all()
+    assert (df["Azimuth"] < 0).any()  # input untouched
+
+
+def test_plot_without_ascii_output(tmp_path):
+    """Plots must not depend on write_ascii_file having modified the results dataframe."""
+    from obspy import read, UTCDateTime as utc
+    config = utils.load_ipensive_config(IPENSIVE_CONFIG_PATH)
+    config["OUT_WEB_DIR"] = tmp_path
+    config["DB_FILE"] = tmp_path / "ipensive.sqlite"
+    config.pop("OUT_ASCII_DIR", None)
+    config.pop("OUT_VALVE_DIR", None)
+    t2 = utc(T0)
+    array_params = config[ARRAY]
+    st = read("tests/test_preprocessed.mseed")
+    st, lat_list, lon_list = metadata_utils.add_coordinates(st, config, ARRAY, [])
+    array_params = utils.get_target_backazimuth(st, array_params)
+    df, lts_dict = ap.do_LTS(st, array_params, lat_list, lon_list, [])
+    utils.write_data_files(t2, st, df, config)
+    fig = plotting_utils.plot_results(t2, st, utils.prepare_plot_df(df), lts_dict, [], array_params, "big")
+    assert fig is not None
+
+
 ########## Merging data across UTC midnight (two day files) ##########
 
 class _TwoPieceClient:
