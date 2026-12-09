@@ -91,7 +91,7 @@ def grab_data(client, NSLC, T1, T2):
                 if not tr.get_gaps():
                     # handle case where multiple traces returned with no gaps between them
                     my_log.info(f"{nslc}: Multiple traces returned with no gaps between. Simple merge")
-                    tr.merge()
+                    tr.merge(method=1, fill_value="interpolate")
 
         except Exception as e: # pragma: no cover
             my_log.error(f"Error occurred while grabbing data: {e}")

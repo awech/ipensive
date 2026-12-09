@@ -307,3 +307,78 @@ def test_multiple_array_configs(tmp_path):
 
     assert len(config1["array_config_files"]) == 1
     assert len(config2["array_config_files"]) == 2
+
+
+########## Merging data across UTC midnight (two day files) ##########
+
+class _TwoPieceClient:
+    """Fake client returning one channel as two traces, as an SDS archive does across midnight."""
+    name = "fake"
+
+    def __init__(self, offset_samples):
+        self.offset_samples = offset_samples
+
+    def get_waveforms(self, net, sta, loc, cha, t1, t2):
+        import numpy as np
+        from obspy import Stream, Trace, UTCDateTime as utc
+        fs, dt = 250.0, 0.004
+        n1, n2 = 1249, 158751
+        start1 = utc("2026-05-22T23:59:55.003")
+        end1 = start1 + (n1 - 1) * dt  # 23:59:59.995
+        # offset_samples = 0: seamless. 0.5: the second day file is half a sample out of phase.
+        start2 = end1 + dt * (1 + self.offset_samples)
+        rng = np.random.default_rng(0)
+
+        def piece(start, n):
+            t = np.arange(n) * dt + (start - start1)
+            # large DC offset (raw counts), 1 Hz signal, a little noise
+            data = 1e6 + 1000 * np.sin(2 * np.pi * 1.0 * t) + rng.normal(0, 5, n)
+            tr = Trace(data.astype("int32"))
+            tr.stats.update({"network": net, "station": sta, "location": loc, "channel": cha,
+                             "sampling_rate": fs, "starttime": start})
+            return tr
+
+        return Stream([piece(start1, n1), piece(start2, n2)])
+
+
+def _has_masked(st):
+    import numpy as np
+    return any(np.ma.isMaskedArray(tr.data) for tr in st)
+
+
+import pytest
+
+
+@pytest.mark.parametrize("offset_samples", [0.0, 0.5])
+def test_grab_data_across_midnight_no_masked_data(offset_samples):
+    """Two day files, seamless or half a sample out of phase, must come back usable (no masked array)."""
+    import numpy as np
+    from obspy import UTCDateTime as utc
+    client = _TwoPieceClient(offset_samples)
+    st = data_utils.grab_data(client, ["IM.H11N1..EDH"], utc("2026-05-22T23:59:55"), utc("2026-05-23T00:10:35"))
+    assert not _has_masked(st)
+    npts = sum(tr.stats.npts for tr in st)
+    assert 1249 + 158751 <= npts <= 1249 + 158751 + 1  # at most one interpolated sample added
+    if len(st) == 1:
+        # one trace: the join must not contain a jump (a zero fill would be ~1e6 counts)
+        assert np.abs(np.diff(st[0].data.astype("float64"))).max() < 60
+
+
+@pytest.mark.parametrize("offset_samples", [0.0, 0.5])
+def test_preprocess_data_across_midnight_has_no_spike(offset_samples):
+    import numpy as np
+    from obspy import UTCDateTime as utc
+    T1, T2 = utc("2026-05-22T23:59:55"), utc("2026-05-23T00:10:35")
+    # keep a few seconds either side of the join (midnight) in the trimmed data
+    t1, t2 = utc("2026-05-22T23:59:57"), utc("2026-05-23T00:10:00")
+    midnight = utc("2026-05-23T00:00:00")
+    st = data_utils.grab_data(_TwoPieceClient(offset_samples), ["IM.H11N1..EDH"], T1, T2)
+    params = {"TAPER": 0.5, "FREQMIN": 10.0, "FREQMAX": 25.0, "WINDOW_LENGTH": 30}
+    st = data_utils.preprocess_data(st, t1, t2, params)
+    assert len(st) == 1 and not _has_masked(st)
+    tr = st[0]
+    assert np.isfinite(tr.data).all()
+    away = tr.slice(midnight + 60, midnight + 300).data
+    at_join = tr.slice(midnight - 0.5, midnight + 0.5).data
+    assert len(at_join) > 100
+    assert np.abs(at_join).max() < 10 * away.std()  # a zero fill would be ~1e6 counts
