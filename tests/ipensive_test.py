@@ -431,6 +431,8 @@ def test_sqlite_row_count_matches_processing(tmp_path):
     from obspy import read, UTCDateTime as utc
     config = utils.load_ipensive_config(IPENSIVE_CONFIG_PATH)
     config["DB_FILE"] = tmp_path / "ipensive.sqlite"
+    config["OUT_ASCII_DIR"] = tmp_path / "ascii"  # keep test output out of the repo
+    config.pop("OUT_VALVE_DIR", None)
     t2 = utc(T0)
     array_params = config[ARRAY]
     st = read("tests/test_preprocessed.mseed")
@@ -480,6 +482,8 @@ def test_window_is_done(tmp_path):
     from ipensive.scripts.back_populate import window_is_done
     config = utils.load_ipensive_config(IPENSIVE_CONFIG_PATH)
     config["OUT_WEB_DIR"] = tmp_path / "web"
+    config["OUT_ASCII_DIR"] = tmp_path / "ascii"  # keep test output out of the repo
+    config.pop("OUT_VALVE_DIR", None)
     t = pd.Timestamp(T0)
     t2 = utc(T0)
     png = utils.get_pngfile_path(t, ARRAY, config)
