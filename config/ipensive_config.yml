@@ -9,6 +9,7 @@ LATENCY: 60        # how long to pause and wait for data latency to catch up bef
 ############ Output #############
 OUT_WEB_DIR: output/html
 OUT_ASCII_DIR: output/ascii_output
+# DB_FILE: output/ipensive.sqlite  # optional. SQLite database of results (required for ipensive-backfill -w N)
 LOGS_DIR: output/logs
 #################################
 

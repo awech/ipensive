@@ -78,6 +78,7 @@ This config file defines
 2. Output Directories:
     - `OUT_WEB_DIR`: <directory_path> location to output html and images
     - `OUT_ASCII_DIR`: <directory_path> location to output ascii files of processing results
+    - `DB_FILE`: <path_to_file> (optional) SQLite database of processing results (table `detections`, one row per window, keyed on `Array` and `Time`). Written in addition to any ascii output. Required to run `ipensive-backfill` with more than one worker (`-w N`), because SQLite handles concurrent writes safely and the daily ascii files do not. Without `-o`, `ipensive-backfill` skips a window only if `DB_FILE` already holds the expected number of rows for it and, unless `-np` is given, its plot already exists
     - `LOGS_DIR`: <directory_path> location to output log files 
         >NOTE: must set environment variable `FROMCRON=yep` to write log output
 

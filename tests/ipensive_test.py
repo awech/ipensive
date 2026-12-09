@@ -309,6 +309,255 @@ def test_multiple_array_configs(tmp_path):
     assert len(config2["array_config_files"]) == 2
 
 
+########## SQLite output and parallel backfill ##########
+
+def _synthetic_results(t2, n=40, step=15, array=ARRAY, nan_at=None):
+    """Window-center results for the 10 minutes ending at t2 (matplotlib date floats)."""
+    import numpy as np
+    import pandas as pd
+    from matplotlib.dates import date2num
+    times = [(t2 - 600 + step * (i + 1)).datetime for i in range(n)]
+    pressure = np.full(n, 1.23456)
+    if nan_at is not None:
+        pressure[nan_at] = np.nan
+    return pd.DataFrame({
+        "Time": date2num(times),
+        "Array": array,
+        "Azimuth": np.linspace(-170, 170, n),
+        "Velocity": 340.123,
+        "MCCM": 0.8123,
+        "Pressure": pressure,
+        "Sigma_tau": 0.1,
+        "Vel_err": 1.0,
+        "Baz_err": 2.0,
+    })
+
+
+def _db_config(tmp_path):
+    return {"DB_FILE": tmp_path / "sub" / "ipensive.sqlite", ARRAY: {"DURATION": 600}}
+
+
+def _write_window(args):
+    """Worker for the concurrency test (must be importable by spawned processes)."""
+    from obspy import UTCDateTime as utc
+    db_file, k = args
+    t2 = utc("2026-04-19 00:00:00") + 600 * (k + 1)
+    config = {"DB_FILE": db_file, ARRAY: {"DURATION": 600}}
+    df = _synthetic_results(t2)
+    utils.write_data_files(t2, None, df, config)
+    return k
+
+
+def test_expected_db_rows():
+    f = utils.expected_db_rows
+    assert f({"WINDOW_LENGTH": 30, "OVERLAP": 15, "DURATION": 600}) == 40
+    assert f({"WINDOW_LENGTH": 30, "OVERLAP": 0, "DURATION": 600}) == 20
+    assert f({"WINDOW_LENGTH": 60, "OVERLAP": 30, "DURATION": 600}) == 20
+
+
+def test_load_config_db_file(tmp_path):
+    import yaml
+    config = utils.load_ipensive_config(IPENSIVE_CONFIG_PATH)
+    assert "DB_FILE" not in config  # optional, off by default
+    with open(IPENSIVE_CONFIG_PATH) as f:
+        cfg = yaml.safe_load(f)
+    cfg["DB_FILE"] = str(tmp_path / "x.sqlite")
+    cfg["ARRAYS_CONFIG"] = str(ARRAYS_CONFIG_PATH.resolve())
+    for key in ["STATION_XML", "TARGETS_FILE"]:
+        cfg[key] = str(Path(cfg[key]).resolve())
+    new_config = tmp_path / "ipensive_config.yml"
+    new_config.write_text(yaml.safe_dump(cfg))
+    config = utils.load_ipensive_config(new_config)
+    assert config["DB_FILE"] == tmp_path / "x.sqlite"
+
+
+def test_write_sqlite_basic(tmp_path):
+    from obspy import UTCDateTime as utc
+    t2 = utc(T0)
+    config = _db_config(tmp_path)
+    df = _synthetic_results(t2, nan_at=3)
+    utils.write_data_files(t2, None, df, config)  # converts Time to strings, then writes
+    assert config["DB_FILE"].exists()  # parent directory was created
+    conn = utils.connect_db(config["DB_FILE"])
+    n, first, last, amin, amax, n_null = conn.execute(
+        "SELECT COUNT(*), MIN(Time), MAX(Time), MIN(Azimuth), MAX(Azimuth), SUM(Pressure IS NULL) "
+        "FROM detections"
+    ).fetchone()
+    assert n == 40
+    assert first == "2025-08-19 20:20:15" and last == "2025-08-19 20:30:00"  # rounded, not truncated
+    assert 0 <= amin and amax < 360  # negative azimuths wrapped
+    assert n_null == 1  # NaN stored as NULL
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    conn.close()
+
+
+def test_write_sqlite_rewrite_replaces_window(tmp_path):
+    from obspy import UTCDateTime as utc
+    t2 = utc(T0)
+    config = _db_config(tmp_path)
+    utils.write_data_files(t2, None, _synthetic_results(t2), config)
+    # An adjacent window must be left alone
+    utils.write_data_files(t2 + 600, None, _synthetic_results(t2 + 600), config)
+    # Reprocess the first window with changed values and fewer rows
+    df = _synthetic_results(t2, n=30)
+    df["Velocity"] = 111.0
+    utils.write_data_files(t2, None, df, config)
+    conn = utils.connect_db(config["DB_FILE"])
+    assert conn.execute("SELECT COUNT(*) FROM detections").fetchone()[0] == 30 + 40
+    assert utils.count_db_rows(config["DB_FILE"], ARRAY, t2, 600) == 30
+    assert utils.count_db_rows(config["DB_FILE"], ARRAY, t2 + 600, 600) == 40
+    assert conn.execute("SELECT DISTINCT Velocity FROM detections WHERE Time <= '2025-08-19 20:30:00'").fetchall() == [(111.0,)]
+    conn.close()
+
+
+def test_write_sqlite_drops_rows_after_t2(tmp_path):
+    from obspy import UTCDateTime as utc
+    t2 = utc(T0)
+    config = _db_config(tmp_path)
+    utils.write_data_files(t2, None, _synthetic_results(t2, n=41), config)  # 41st center is t2 + 15 s
+    assert utils.count_db_rows(config["DB_FILE"], ARRAY, t2, 600) == 40
+    assert utils.count_db_rows(config["DB_FILE"], ARRAY, t2 + 600, 600) == 0
+
+
+def test_count_db_rows_no_database(tmp_path):
+    from obspy import UTCDateTime as utc
+    db = tmp_path / "missing.sqlite"
+    assert utils.count_db_rows(db, ARRAY, utc(T0), 600) == 0
+    assert not db.exists()  # counting must not create the file
+
+
+def test_sqlite_row_count_matches_processing(tmp_path):
+    """Real LTS output on the test stream yields exactly `expected_db_rows` stored rows."""
+    from obspy import read, UTCDateTime as utc
+    config = utils.load_ipensive_config(IPENSIVE_CONFIG_PATH)
+    config["DB_FILE"] = tmp_path / "ipensive.sqlite"
+    t2 = utc(T0)
+    array_params = config[ARRAY]
+    st = read("tests/test_preprocessed.mseed")
+    st, lat_list, lon_list = metadata_utils.add_coordinates(st, config, ARRAY, [])
+    df, _ = ap.do_LTS(st, array_params, lat_list, lon_list, [])
+    assert len(df) == 41  # one window center falls after t2 and is dropped on write
+    utils.write_data_files(t2, st, df, config)
+    n = utils.count_db_rows(config["DB_FILE"], ARRAY, t2, array_params["DURATION"])
+    assert n == utils.expected_db_rows(array_params) == 40
+
+
+def test_write_data_files_all_outputs_agree(tmp_path):
+    """SQLite and ascii outputs hold the same rows, and the input dataframe is not corrupted."""
+    import pandas as pd
+    from obspy import UTCDateTime as utc
+    t2 = utc(T0)
+    config = _db_config(tmp_path)
+    config["OUT_ASCII_DIR"] = tmp_path / "ascii"
+    config[ARRAY]["DURATION"] = 600
+    utils.write_data_files(t2, None, _synthetic_results(t2), config)
+    ascii_file = next((tmp_path / "ascii").rglob("*.txt"))
+    ascii_df = pd.read_csv(ascii_file, sep="\t")
+    conn = utils.connect_db(config["DB_FILE"])
+    db_df = pd.read_sql("SELECT * FROM detections ORDER BY Time", conn)
+    conn.close()
+    assert list(ascii_df["Time"]) == list(db_df["Time"])
+    pd.testing.assert_frame_equal(ascii_df[db_df.columns], db_df, check_dtype=False)
+
+
+def test_sqlite_concurrent_writers(tmp_path):
+    from concurrent.futures import ProcessPoolExecutor
+    from obspy import UTCDateTime as utc
+    db_file = tmp_path / "ipensive.sqlite"
+    n_windows = 24
+    with ProcessPoolExecutor(max_workers=4) as pool:
+        done = list(pool.map(_write_window, [(db_file, k) for k in range(n_windows)]))
+    assert sorted(done) == list(range(n_windows))
+    conn = utils.connect_db(db_file)
+    assert conn.execute("SELECT COUNT(*) FROM detections").fetchone()[0] == 40 * n_windows
+    assert conn.execute("SELECT COUNT(*) FROM (SELECT DISTINCT Array, Time FROM detections)").fetchone()[0] == 40 * n_windows
+    conn.close()
+
+
+def test_window_is_done(tmp_path):
+    import pandas as pd
+    from obspy import UTCDateTime as utc
+    from ipensive.scripts.back_populate import window_is_done
+    config = utils.load_ipensive_config(IPENSIVE_CONFIG_PATH)
+    config["OUT_WEB_DIR"] = tmp_path / "web"
+    t = pd.Timestamp(T0)
+    t2 = utc(T0)
+    png = utils.get_pngfile_path(t, ARRAY, config)
+
+    # No DB_FILE: the png decides
+    config["plot"] = True
+    assert not window_is_done(t, ARRAY, config, overwrite=False)
+    png.parent.mkdir(parents=True)
+    png.touch()
+    assert window_is_done(t, ARRAY, config, overwrite=False)
+    assert not window_is_done(t, ARRAY, config, overwrite=True)
+
+    # DB_FILE with plotting: the database rows AND the png are both required
+    config["DB_FILE"] = tmp_path / "ipensive.sqlite"
+    png.unlink()
+    assert not window_is_done(t, ARRAY, config, overwrite=False)  # neither
+    png.touch()
+    assert not window_is_done(t, ARRAY, config, overwrite=False)  # png but no database rows
+    utils.write_data_files(t2, None, _synthetic_results(t2, n=39), config)
+    assert not window_is_done(t, ARRAY, config, overwrite=False)  # png, but incomplete rows
+    utils.write_data_files(t2, None, _synthetic_results(t2, n=40), config)
+    assert window_is_done(t, ARRAY, config, overwrite=False)  # png and complete rows
+    assert not window_is_done(t, ARRAY, config, overwrite=True)
+    png.unlink()
+    assert not window_is_done(t, ARRAY, config, overwrite=False)  # rows but no png: replot
+
+    # DB_FILE without plotting (-np): only the rows matter
+    config["plot"] = False
+    assert window_is_done(t, ARRAY, config, overwrite=False)
+    assert not window_is_done(t, ARRAY, config, overwrite=True)
+    utils.write_data_files(t2, None, _synthetic_results(t2, n=39), config)
+    assert not window_is_done(t, ARRAY, config, overwrite=False)  # incomplete window
+    config["DB_FILE"] = tmp_path / "other.sqlite"
+    assert not window_is_done(t, ARRAY, config, overwrite=False)  # no database yet
+
+
+def test_backfill_parallel_requires_db_file(tmp_path):
+    import logging
+    import pytest
+    from ipensive.scripts.back_populate import run_backpopulate
+    config = utils.load_ipensive_config(IPENSIVE_CONFIG_PATH)
+    config["plot"] = False
+    config["OUT_ASCII_DIR"] = tmp_path / "ascii"
+    config.pop("DB_FILE", None)
+    with pytest.raises(ValueError, match="DB_FILE"):
+        run_backpopulate(config, "202508192000", "202508192030", False, [ARRAY],
+                         logging.getLogger("test"), workers=2)
+
+
+def test_backfill_serial_and_parallel_skip_complete_windows(tmp_path, monkeypatch):
+    """With every window already in the database nothing is submitted, serial or parallel."""
+    import logging
+    import pandas as pd
+    from obspy import UTCDateTime as utc
+    from ipensive.scripts import back_populate
+    config = utils.load_ipensive_config(IPENSIVE_CONFIG_PATH)
+    config["plot"] = False
+    config["OUT_WEB_DIR"] = tmp_path / "web"
+    config["DB_FILE"] = tmp_path / "ipensive.sqlite"
+    config.pop("OUT_ASCII_DIR", None)
+    for t in pd.date_range("2025-08-19 20:20", "2025-08-19 20:30", freq="10min"):  # window end times
+        utils.write_data_files(utc(t), None, _synthetic_results(utc(t)), config)
+
+    calls = []
+    monkeypatch.setattr(back_populate, "process_array", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(back_populate.utils, "write_html", lambda config: None)
+    for workers in (1, 2):
+        back_populate.run_backpopulate(config, "202508192010", "202508192030", False, [ARRAY],
+                                       logging.getLogger("test"), workers=workers,
+                                       config_file=str(IPENSIVE_CONFIG_PATH))
+    assert calls == []
+    # Overwrite reprocesses every window (serial, so the monkeypatched function is used)
+    back_populate.run_backpopulate(config, "202508192010", "202508192030", True, [ARRAY],
+                                   logging.getLogger("test"), workers=1)
+    # 2010-2030 covers two 10-minute windows (ending 20:20 and 20:30)
+    assert len(calls) == 2
+
+
 ########## Merging data across UTC midnight (two day files) ##########
 
 class _TwoPieceClient:

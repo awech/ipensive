@@ -1,5 +1,7 @@
 import os
 import sys
+import time
+import sqlite3
 import logging
 from pathlib import Path
 import yaml
@@ -180,6 +182,8 @@ def load_ipensive_config(config_file):
         ARRAYS_CONFIG["OUT_ASCII_DIR"] = Path(ipensive_config["OUT_ASCII_DIR"])
     if "OUT_VALVE_DIR" in ipensive_config and ipensive_config["OUT_VALVE_DIR"]:
         ARRAYS_CONFIG["OUT_VALVE_DIR"] = Path(ipensive_config["OUT_VALVE_DIR"])
+    if "DB_FILE" in ipensive_config and ipensive_config["DB_FILE"]:
+        ARRAYS_CONFIG["DB_FILE"] = Path(ipensive_config["DB_FILE"])
 
     ARRAYS_CONFIG["array_config_files"] = array_file
 
@@ -383,6 +387,13 @@ def write_data_files(t2, st, df, config):
             my_log.error("Something went wrong writing the Valve CSV file:")
             my_log.error(traceback.format_exc())
 
+    if "DB_FILE" in config and config["DB_FILE"]:
+        try:
+            write_sqlite(t2, df.copy(), config)  # write_sqlite and write_ascii_file modify their input
+        except Exception:  # pragma: no cover
+            import traceback
+            my_log.error("Something went wrong writing to the SQLite database:")
+            my_log.error(traceback.format_exc())
     if "OUT_ASCII_DIR" in config and config["OUT_ASCII_DIR"]:
         try:
             write_ascii_file(t2, df, config)
@@ -390,6 +401,130 @@ def write_data_files(t2, st, df, config):
             import traceback
             my_log.error("Something went wrong writing the ASCII data file:")
             my_log.error(traceback.format_exc())
+
+
+DB_COLUMNS = ["Time", "Array", "Azimuth", "Velocity", "MCCM", "Pressure", "Sigma_tau", "Vel_err", "Baz_err"]
+DB_ROUNDING = {"Azimuth": 1, "Velocity": 1, "MCCM": 2, "Pressure": 3, "Sigma_tau": 2, "Vel_err": 1, "Baz_err": 1}
+
+
+def connect_db(db_file):
+    """
+    Open the SQLite database (creating it and the detections table if needed).
+    Uses WAL mode and a long busy timeout so several processes can write at once.
+
+    Args:
+        db_file (pathlib.Path): Path to the SQLite file.
+
+    Returns:
+        sqlite3.Connection
+    """
+    db_file = Path(db_file)
+    db_file.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_file, timeout=120)
+    # Switching journal mode / creating the table on a brand-new file can hit
+    # "database is locked" when many processes start at once, so retry briefly.
+    for attempt in range(20):
+        try:
+            if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS detections (
+                    Time      TEXT NOT NULL,
+                    Array     TEXT NOT NULL,
+                    Azimuth   REAL,
+                    Velocity  REAL,
+                    MCCM      REAL,
+                    Pressure  REAL,
+                    Sigma_tau REAL,
+                    Vel_err   REAL,
+                    Baz_err   REAL,
+                    PRIMARY KEY (Array, Time)
+                ) WITHOUT ROWID
+                """
+            )
+            break
+        except sqlite3.OperationalError as ex:
+            if "locked" not in str(ex) or attempt == 19:
+                raise
+            time.sleep(0.25 * (attempt + 1))
+    return conn
+
+
+def expected_db_rows(array_params):
+    """
+    Number of rows write_sqlite stores for one processing window.
+
+    ltsva returns window centers at t1 + WINDOW_LENGTH/2 + k*(WINDOW_LENGTH - OVERLAP) for
+    k = 0, 1, ... The stream runs to t2 + WINDOW_LENGTH, so the last center lands at
+    t2 + WINDOW_LENGTH/2. Centers after t2 are dropped when writing, which leaves
+    floor((DURATION - WINDOW_LENGTH/2) / step) + 1 rows. (Kenai: 30 s windows, 15 s overlap,
+    600 s duration: 41 windows from ltsva, 40 stored.)
+    """
+    step = array_params["WINDOW_LENGTH"] - array_params["OVERLAP"]
+    return int((array_params["DURATION"] - array_params["WINDOW_LENGTH"] / 2) // step) + 1
+
+
+def count_db_rows(db_file, array_name, t2, duration):
+    """
+    Count rows stored for an array in the window (t2 - duration, t2].
+
+    Returns 0 if the database does not exist yet.
+    """
+    if not Path(db_file).exists():
+        return 0
+    fmt = "%Y-%m-%d %H:%M:%S"
+    conn = connect_db(db_file)
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM detections WHERE Array = ? AND Time > ? AND Time <= ?",
+            (array_name, (t2 - duration).strftime(fmt), t2.strftime(fmt)),
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def write_sqlite(t2, tmp_df, config):
+    """
+    Write results to the SQLite database given by config["DB_FILE"].
+    Rows for the same Array and Time are replaced, so reprocessing a window is safe.
+    Values are normalized the same way as in write_ascii_file.
+
+    Args:
+        t2 (obspy.UTCDateTime): End time of the processed window.
+        tmp_df (pd.DataFrame): Results (same columns as write_ascii_file).
+        config (dict): Configuration dictionary.
+
+    Returns:
+        None
+    """
+    my_log.info("Writing to SQLite database...")
+    array_name = tmp_df.iloc[0]["Array"]
+    t1 = t2 - config[array_name]["DURATION"]
+    fmt = "%Y-%m-%d %H:%M:%S"
+    tmp_df = tmp_df[DB_COLUMNS].copy()
+    tmp_df["Time"] = pd.to_datetime(tmp_df["Time"]).dt.strftime(fmt)
+    tmp_df.loc[tmp_df["Azimuth"] < 0, "Azimuth"] += 360
+    tmp_df = tmp_df[tmp_df["Time"] <= t2.strftime(fmt)]
+    tmp_df = tmp_df.round(DB_ROUNDING)
+    # sqlite3 stores None as NULL; NaN becomes NULL as well, but be explicit
+    rows = tmp_df.astype(object).where(tmp_df.notna(), None).values.tolist()
+
+    conn = connect_db(config["DB_FILE"])
+    try:
+        with conn:  # one transaction: delete old rows in this window, insert new
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "DELETE FROM detections WHERE Array = ? AND Time > ? AND Time <= ?",
+                (array_name, t1.strftime(fmt), t2.strftime(fmt)),
+            )
+            conn.executemany(
+                "INSERT OR REPLACE INTO detections VALUES (?,?,?,?,?,?,?,?,?)", rows
+            )
+    finally:
+        conn.close()
+    return
 
 
 def write_ascii_file(t2, tmp_df, config):
