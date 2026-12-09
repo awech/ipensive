@@ -213,7 +213,7 @@ def get_pngfile_path(t, array_name, config):
     network_dir = config["OUT_WEB_DIR"] / array_dict["NETWORK_NAME"]
     array_dir = network_dir / array_dict["ARRAY_NAME"]
     year_dir = array_dir / str(t.year)
-    julian_day_dir = year_dir / str(t.day_of_year)
+    julian_day_dir = year_dir / f"{t.day_of_year:03d}"
 
     time = t.strftime("%Y%m%d-%H%M")
     file = julian_day_dir / f"{array_name}_{time}.png"

@@ -604,6 +604,20 @@ def test_plot_without_ascii_output(tmp_path):
     assert fig is not None
 
 
+def test_get_pngfile_path_matches_saved_location(tmp_path):
+    """The skip check must look where web_folders/save_figure put the png (zero-padded day of year)."""
+    from pandas import Timestamp
+    from obspy import UTCDateTime as utc
+    config = utils.load_ipensive_config(IPENSIVE_CONFIG_PATH)
+    config["OUT_WEB_DIR"] = tmp_path
+    for date, doy in [("2024-01-01", "001"), ("2024-04-08", "099"), ("2024-05-22", "143")]:
+        t = Timestamp(f"{date}T12:00:00")
+        path = utils.get_pngfile_path(t, ARRAY, config)
+        assert path.parent.name == doy
+        utils.web_folders(utc(f"{date}T12:00:00"), config, config[ARRAY])
+        assert path.parent.is_dir()  # same directory web_folders created
+
+
 ########## Merging data across UTC midnight (two day files) ##########
 
 class _TwoPieceClient:
