@@ -16,6 +16,7 @@ dependencies = [
     "jinja2",
     "pyyaml",
     "numba",
+    "tqdm",
 ]
 classifiers = [
     # How mature is this project? Common values are
