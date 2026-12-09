@@ -495,6 +495,10 @@ def plot_results(t2, st, df, lts_dict, skip_chans, array_params, plot_size):
     else:
         ax_list = [["wave"], ["vel"], ["baz"], ["stas"]]
         hr_list = [1, 1, 1, 0.66]
+    
+    if not array_params.get("PLOT_LTS", True):
+        ax_list = ax_list[:-1]
+        hr_list = hr_list[:-1]
 
     # Create the figure and axes using a mosaic layout
     fig, ax = plt.subplot_mosaic(
@@ -530,14 +534,16 @@ def plot_results(t2, st, df, lts_dict, skip_chans, array_params, plot_size):
 
     ########## Plot Dropped Channels #########
     ##########################################
-    sc_stas = plot_lts_dropped_channels(
-        ax["stas"], T1, T2, df["Time"], st, lts_dict, skip_chans, plot_params
-    )
+    if array_params.get("PLOT_LTS", True):
+        sc_stas = plot_lts_dropped_channels(
+            ax["stas"], T1, T2, df["Time"], st, lts_dict, skip_chans, plot_params
+        )
 
     ############## Add Colorbars #############
     ##########################################
     if plot_size == "big":
-        add_lts_colorbar(ax["stas"], fig, sc_stas, lts_dict, plot_params)
+        if array_params.get("PLOT_LTS", True):
+            add_lts_colorbar(ax["stas"], fig, sc_stas, lts_dict, plot_params)
         ax_str = "cc" if array_params["PLOT_MCCM"] else "vel"
         add_mccm_colorbar(ax[ax_str], ax["baz"], fig, sc)
 

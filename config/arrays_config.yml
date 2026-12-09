@@ -15,6 +15,7 @@ PARAMS: &defaults # defines `defaults` as reusable key-value pairs (see line 41)
 
   # PLOTTING PARAMETERS
   PLOT_MCCM     : True  # make MdCCM scatter subplot
+  PLOT_LTS      : True  # make LTS dropped-channels subplot
   MCTHRESH      : 0.6   # where to draw the threshold line in MCCM plot
   AZ_MIN        : 0     # minimum azimuth to plot
   AZ_MAX        : 360   # maximum azimuth to plot

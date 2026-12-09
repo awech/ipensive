@@ -92,6 +92,8 @@ This config file defines:
 1. **processing parameters** `PARAMS`
     - processing parameters: controlling data processing details (filters, window length, etc.)
     - plotting parameters: slight control on how a few things appear (mostly this allows for differentiating between acoustic and hydroacoustic velocities)
+        - `PLOT_MCCM`: (default True) include the MdCCM scatter subplot
+        - `PLOT_LTS`: (default True) include the subplot showing which channels LTS dropped. Set to False to omit it
         >NOTE: values set in `PARAMS` are the defaults for all arrays, but individual arrays can selectively override the defaults by redefining  key-value pairs in their resepective `<ARRAY_NAME>` section (see array_parameters below)
 2. **network parameters** `NETWORKS`
     - network and array structure for the web output
