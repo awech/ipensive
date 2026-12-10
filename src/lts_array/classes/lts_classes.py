@@ -885,8 +885,20 @@ class LsBeam:
                                   / np.sqrt(energy[i0] * energy[i1]))
             # Find the median of the cross-correlation maxima
             self.mdccm[jj] = np.nanmedian(self.cij.max(axis=0))
-            # Form the time delay vector and save it
-            delay = np.argmax(self.cij, axis=0) + 1
+            # Form the time delay vector and save it.
+            # Refine each integer peak lag with a parabolic fit through the
+            # peak and its two neighbours to get sub-sample delays.
+            peak = np.argmax(self.cij, axis=0)
+            frac = np.zeros(self.co_array_num)
+            cols = np.arange(self.co_array_num)
+            ok = (peak > 0) & (peak < self.cij.shape[0] - 1)
+            y0 = self.cij[peak[ok] - 1, cols[ok]]
+            y1 = self.cij[peak[ok], cols[ok]]
+            y2 = self.cij[peak[ok] + 1, cols[ok]]
+            denom = y0 - 2 * y1 + y2
+            with np.errstate(divide='ignore', invalid='ignore'):
+                frac[ok] = np.where(denom != 0, 0.5 * (y0 - y2) / denom, 0.0)
+            delay = peak + frac + 1
             self.tau[:, jj] = (data.winlensamp - delay) / data.sampling_rate
             self.time_delay_mad[jj] = 1.4826 * np.median(
                 np.abs(self.tau[:, jj]))
