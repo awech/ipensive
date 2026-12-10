@@ -428,7 +428,7 @@ def write_data_files(t2, st, df, config):
 
 
 DB_COLUMNS = ["Time", "Array", "Azimuth", "Velocity", "MCCM", "Pressure", "Sigma_tau", "Vel_err", "Baz_err"]
-DB_ROUNDING = {"Azimuth": 1, "Velocity": 1, "MCCM": 2, "Pressure": 3, "Sigma_tau": 2, "Vel_err": 1, "Baz_err": 1}
+DB_ROUNDING = {"Azimuth": 3, "Velocity": 3, "MCCM": 3, "Pressure": 3, "Sigma_tau": 2, "Vel_err": 2, "Baz_err": 2}
 
 
 def connect_db(db_file):
@@ -605,7 +605,7 @@ def write_ascii_file(t2, tmp_df, config):
         df = tmp_df
 
     # Round values for better readability
-    df = df.round({"Azimuth": 1, "Velocity": 1, "MCCM": 2, "Pressure": 3, "Sigma_tau": 2, "Vel_err": 1, "Baz_err": 1})
+    df = df.round({"Azimuth": 2, "Velocity": 2, "MCCM": 2, "Pressure": 3, "Sigma_tau": 2, "Vel_err": 1, "Baz_err": 1})
 
     # Save the DataFrame to a file
     df.to_csv(filename, index=False, header=True, sep="\t")
