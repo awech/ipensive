@@ -605,7 +605,7 @@ def write_ascii_file(t2, tmp_df, config):
         df = tmp_df
 
     # Round values for better readability
-    df = df.round({"Azimuth": 2, "Velocity": 2, "MCCM": 2, "Pressure": 3, "Sigma_tau": 2, "Vel_err": 1, "Baz_err": 1})
+    df = df.round(DB_ROUNDING)  # same rounding as write_sqlite
 
     # Save the DataFrame to a file
     df.to_csv(filename, index=False, header=True, sep="\t")
